@@ -1,7 +1,10 @@
 import { store } from './store.js';
 import * as cr from './crypto.js';
+import * as speech from './speech.js';
+import { pendingUpdate } from './updates.js';
 import {
-  computeAll, todayQueue, dueReviews, newQuota, eligibleNew, dayIndex, IMPORTANCE, LEARN_DELAY,
+  computeAll, todayQueue, dueReviews, newQuota, eligibleNew, dayIndex, dayStartTs, IMPORTANCE, LEARN_DELAY,
+  INTRO_DEADLINE_DAYS, SWEEP_DAYS,
 } from './scheduler.js';
 
 const $app = document.getElementById('app');
@@ -16,7 +19,10 @@ const CRITERIA = {
   self: 'OK＝解答例の要素を押さえて説明できた ／ まぁまぁ＝一部抜けた ／ NG＝説明できない',
 };
 const suggestRating = (got, total) => (got / total >= 0.9 ? 'ok' : got / total >= 0.6 ? 'meh' : 'ng');
-const MODE_LABEL = { today: '今日の学習', extra: '新規の追加', mock: '模擬審査', chapter: '章別', weak: '弱点', reverse: '逆引き' };
+const MODE_LABEL = {
+  today: '今日の学習', extra: '新規の追加', mock: '模擬審査', chapter: '章別', weak: '弱点', reverse: '逆引き', listen: '聞き流し',
+};
+const NO_RECORD = ['reverse', 'listen']; // 評価を記録しないモード
 
 let DATA = null;
 let byId = new Map();
@@ -31,7 +37,13 @@ let ghForm = { repo: '', token: '', msg: '', ok: null }; // GitHub 設定の入�
 // ---------- 共通 ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
-const settings = () => ({ examDate: DATA.examDate, newPerDay: null, ...store.settings() });
+const settings = () => ({
+  examDate: DATA.examDate, newPerDay: null, voice: false, voiceAuto: false, thinkSec: 8, voiceRate: 1, voicePoints: true,
+  ...store.settings(),
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const md2 = (idx) => { const d = new Date(dayStartTs(idx)); return `${d.getMonth() + 1}/${d.getDate()}`; };
+const WD = '日月火水木金土';
 const now = () => Date.now();
 
 function recompute() {
@@ -94,6 +106,56 @@ const imgTag = (name, act = 'zoom') => `<img data-img="${esc(name)}" data-act="$
 
 function go(s) { screen = s; modal = null; render(); window.scrollTo(0, 0); }
 
+// ---------- 試験までの見通し ----------
+function viewOutlook(t, nq) {
+  const today = dayIndex(t);
+  const target = sched.examDay - INTRO_DEADLINE_DAYS;
+  const firsts = DATA.cards.map((c) => sched.info.get(c.id).firstAt).filter((f) => f != null);
+  const startDay = firsts.length ? Math.min(...firsts.map(dayIndex)) : today;
+  // ペースは終わった日（昨日まで、最大7日）で測る。今日の分は、入れたほうが速くなるときだけ入れる
+  const span = Math.min(7, today - startDay);
+  const past = span > 0 ? firsts.filter((f) => dayIndex(f) >= today - span && dayIndex(f) < today).length / span : 0;
+  const withToday = firsts.filter((f) => dayIndex(f) >= today - span).length / (span + 1);
+  const pace = Math.max(past, withToday);
+  const daysToTarget = target - today + 1;
+  const need = daysToTarget > 0 ? Math.ceil(nq.unseen / daysToTarget) : nq.unseen;
+  const finish = pace > 0 ? today + Math.ceil(nq.unseen / pace) - 1 : null;
+  let plan;
+  if (!nq.unseen) {
+    plan = '<div class="ol-main good">全問を一通り学習しました</div>';
+  } else if (span === 0) {
+    plan = `<div class="ol-main">1日 <b>${need}</b> 問のペースで、${md2(target)} までに一通り終わります</div>
+      <div class="sub">今日の新規 ${nq.introducedToday}/${nq.quota}。明日から、実際のペースで見通しを出します。</div>`;
+  } else {
+    const ok = finish != null && finish <= target;
+    plan = `<div class="ol-main ${ok ? 'good' : 'late'}">${finish != null
+      ? `最近${span}日のペース（1日 ${pace.toFixed(1)} 問）なら、一通り終わるのは <b>${md2(finish)}</b>`
+      : '最近の新規がなく、このままでは終わりません'}
+      <span class="ol-tag">${ok ? '順調' : '遅れ'}</span></div>
+      ${ok ? '' : `<div class="sub">目標に間に合わせるには 1日 <b>${need}</b> 問（「新規を5問追加」も使えます）</div>`}`;
+  }
+  const forecast = Array.from({ length: 7 }, (_, i) => {
+    const d = today + i;
+    const n = DATA.cards.filter((c) => {
+      const x = sched.info.get(c.id);
+      if (x.firstAt == null || x.due == null) return false;
+      const dd = dayIndex(x.due);
+      return i === 0 ? dd <= d : dd === d;
+    }).length;
+    return { d, n };
+  });
+  const max = Math.max(1, ...forecast.map((f) => f.n));
+  const bars = forecast.map((f, i) => `<div class="fc"><div class="fc-n">${f.n}</div>
+    <div class="fc-bar"><div style="height:${Math.round((f.n / max) * 100)}%"></div></div>
+    <div class="fc-d">${i === 0 ? '今日' : `${md2(f.d)}<br>${WD[new Date(dayStartTs(f.d)).getDay()]}`}</div></div>`).join('');
+  return `<section class="outlook"><h2>試験までの見通し</h2>
+    ${plan}
+    <div class="sub">目標：試験の${INTRO_DEADLINE_DAYS}日前（${md2(target)}）までに全${DATA.cards.length}問を一通り。
+      最終週（${md2(sched.examDay - SWEEP_DAYS)}〜）は全問をもう一度出します。</div>
+    <div class="label">今後7日の復習の数（新規は別）</div>
+    <div class="forecast">${bars}</div></section>`;
+}
+
 // ---------- ホーム ----------
 function viewHome() {
   const t = now();
@@ -104,8 +166,7 @@ function viewHome() {
   const seen = DATA.cards.filter((c) => sched.info.get(c.id).firstAt != null);
   const high = DATA.cards.filter((c) => sched.info.get(c.id).importance === '高');
   const highOk = high.filter((c) => (sched.info.get(c.id).R ?? 0) >= 0.9).length;
-  const examRs = DATA.cards.map((c) => sched.info.get(c.id).examR ?? 0);
-  const examAvg = examRs.reduce((a, b) => a + b, 0) / (examRs.length || 1);
+  const solid = seen.filter((c) => { const x = sched.info.get(c.id); return x.reviews >= 2 && (x.R ?? 0) >= 0.9; }).length;
   const openFb = sched.feedback.filter((f) => !f.resolution).length;
   const chapters = [...new Set(DATA.cards.map((c) => c.chapter))];
   const st = store.status();
@@ -124,6 +185,7 @@ function viewHome() {
       <div class="ch-btns">
         <button class="small" data-act="start" data-kind="chapter" data-chapter="${esc(ch)}">練習</button>
         <button class="small" data-act="start" data-kind="mock" data-chapter="${esc(ch)}">模擬</button>
+        ${speech.supported ? `<button class="small" data-act="start" data-kind="listen" data-chapter="${esc(ch)}" title="聞き流し">聞く</button>` : ''}
       </div></div>`;
   }).join('');
 
@@ -142,12 +204,14 @@ function viewHome() {
   <section class="stats">
     <div><div class="label">学習済み</div><div class="val">${seen.length}<small>/${DATA.cards.length}</small></div></div>
     <div><div class="label">重要度「高」の定着</div><div class="val">${highOk}<small>/${high.length}</small></div></div>
-    <div><div class="label">試験日の予測保持率</div><div class="val">${Math.round(examAvg * 100)}<small>%</small></div></div>
+    <div><div class="label">定着（2回以上・想起90%以上）</div><div class="val">${solid}<small>/${DATA.cards.length}</small></div></div>
   </section>
+  ${viewOutlook(t, nq)}
   <section class="modes">
     <button data-act="start" data-kind="mock">模擬審査（全章を審査の流れで）</button>
     <button data-act="start" data-kind="weak" ${seen.length ? '' : 'disabled'}>弱点 20問</button>
     <button data-act="start" data-kind="reverse">逆引き（根拠 → 内容）</button>
+    ${speech.supported ? '<button data-act="start" data-kind="listen">聞き流し（音声・全章）</button>' : ''}
   </section>
   <section><h2>章ごとの定着</h2><div class="chapters">${chapterRows}</div>
     <div class="sub">バーは学習済みの割合、％は現在の平均想起確率</div></section>
@@ -171,7 +235,7 @@ function startSession(kind, chapter) {
   const inChapter = (c) => !chapter || c.chapter === chapter;
   if (kind === 'today') queue = todayQueue(DATA.cards, sched, settings(), t);
   else if (kind === 'extra') queue = eligibleNew(DATA.cards, sched).slice(0, 5).map((c) => c.id);
-  else if (kind === 'mock' || kind === 'chapter') {
+  else if (kind === 'mock' || kind === 'chapter' || kind === 'listen') {
     queue = DATA.cards.filter(inChapter).sort((a, b) => a.order - b.order).map((c) => c.id);
   } else if (kind === 'weak') {
     const score = (c) => { const x = sched.info.get(c.id); return x.lapses * 2 + (1 - (x.R ?? 1)) * 5 + (x.lastRating === 'ng' ? 3 : 0); };
@@ -186,8 +250,11 @@ function startSession(kind, chapter) {
   session = {
     kind, chapter, queue, pos: 0, revealed: false, shownAt: t, revealMs: null,
     results: { ok: 0, meh: 0, ng: 0 }, last: null, skip: new Set(), startedAt: t, checked: null,
+    paused: false, thinking: false, heard: 0,
   };
   go('session');
+  if (kind === 'listen') speech.keepAwake(true);
+  voiceQuestion();
 }
 
 function current() { return session.queue[session.pos]; }
@@ -203,20 +270,70 @@ function advance() {
   session.shownAt = now();
   session.revealMs = null;
   session.checked = null;
-  if (session.pos >= session.queue.length) { recompute(); go('done'); store.sync(); return; }
+  session.thinking = false;
+  if (session.pos >= session.queue.length) { stopVoice(); recompute(); go('done'); store.sync(); return; }
   render();
   window.scrollTo(0, 0);
+  voiceQuestion();
 }
 
 function reveal() {
   if (session.revealed) return;
   session.revealed = true;
   session.revealMs = now() - session.shownAt;
+  session.thinking = false;
   render();
+  voiceAnswer();
+}
+
+// ---------- 読み上げ ----------
+let voiceRun = 0; // 読み上げの世代。問題が変わったら古い読み上げの続きは捨てる
+const voiceOn = () => speech.supported && screen === 'session' && session && session.kind !== 'reverse'
+  && (session.kind === 'listen' || settings().voice) && !session.paused;
+
+function stopVoice() {
+  voiceRun += 1;
+  speech.stop();
+  if (session) session.thinking = false;
+}
+
+async function voiceQuestion() {
+  if (!voiceOn() || session.revealed) return;
+  const run = ++voiceRun;
+  speech.stop();
+  const s = settings();
+  const card = byId.get(current());
+  await speech.speak(card.question, s.voiceRate);
+  if (run !== voiceRun || session.revealed) return;
+  if (session.kind === 'listen' || s.voiceAuto) {
+    session.thinking = true;
+    render();
+    await sleep(Number(s.thinkSec) * 1000);
+    if (run !== voiceRun || session.revealed) return;
+    reveal();
+  }
+}
+
+async function voiceAnswer() {
+  if (!voiceOn()) return;
+  const run = ++voiceRun;
+  speech.stop();
+  const s = settings();
+  const card = byId.get(current());
+  await speech.speak(card.conclusion, s.voiceRate);
+  const top = (card.points || []).filter((p) => p.level === 0).map((p) => p.text);
+  if (run === voiceRun && top.length && (card.type === 'list' || s.voicePoints)) {
+    await speech.speak(`要点。${top.join('。')}`, s.voiceRate);
+  }
+  if (run !== voiceRun || session.kind !== 'listen') return;
+  session.heard += 1;
+  await sleep(1500);
+  if (run === voiceRun) advance();
 }
 
 function rate(rating) {
-  if (!session.revealed) return;
+  if (!session.revealed || NO_RECORD.includes(session.kind)) return;
+  stopVoice();
   saveSelfDraft();
   const id = current();
   const card = byId.get(id);
@@ -255,6 +372,7 @@ function undo() {
   session.last = null;
   recompute();
   go('session');
+  voiceQuestion();
 }
 
 function unseenNotes(id) {
@@ -268,6 +386,7 @@ function badges(card) {
   for (const a of card.asked || []) b.push(`<span class="badge ${a === '関' ? 'seki' : 'team'}">${esc(a)}</span>`);
   if (TYPE_LABEL[card.type]) b.push(`<span class="badge type">${TYPE_LABEL[card.type]}</span>`);
   b.push(`<span class="badge imp imp-${x.importance}">重要度 ${x.importance}</span>`);
+  if (pendingUpdate(card, x, DATA.history)) b.push('<span class="badge upd">内容更新</span>');
   if (x.firstAt == null) b.push('<span class="badge new">新規</span>');
   else if (x.lastRating) b.push(`<span class="badge last-${x.lastRating}">前回 ${RATING_LABEL[x.lastRating]}</span>`);
   if (card.flags?.length) b.push('<span class="badge flag">要確認</span>');
@@ -301,12 +420,14 @@ function viewPoints(points, checkable = false) {
 
 function sessionHeader(extra = '') {
   const left = session.queue.length - session.pos;
-  const canUndo = session.last && session.kind !== 'reverse';
+  const canUndo = session.last && !NO_RECORD.includes(session.kind);
+  const voiceBtn = speech.supported && session.kind !== 'reverse' && session.kind !== 'listen'
+    ? `<button class="link" data-act="voice-toggle" title="読み上げ">${settings().voice ? '🔊' : '🔇'}</button>` : '';
   return `<header class="top session-top">
     <button class="link" data-act="home">← ホーム</button>
     <span class="mode">${MODE_LABEL[session.kind]}${session.chapter ? `：${esc(session.chapter)}` : ''} ・ 残り ${left}</span>
     <span class="hdr-btns">${canUndo ? `<button class="link" data-act="undo" title="Z">↩ 取り消し</button>
-      <button class="link" data-act="fb-last">⚑ 前の問題</button>` : ''}${extra}</span></header>`;
+      <button class="link" data-act="fb-last">⚑ 前の問題</button>` : ''}${voiceBtn}${extra}</span></header>`;
 }
 
 function viewSession() {
@@ -317,6 +438,7 @@ function viewSession() {
   const selfAns = sched.selfAnswers.get(card.id)?.text || '';
   const parent = card.parent && byId.get(card.parent);
 
+  const upd = pendingUpdate(card, x, DATA.history);
   const rc = recallCount(card);
   const sug = rc && session.checked ? suggestRating(rc.got, rc.total) : null;
   const sugCls = (r) => (sug === r ? ' suggest' : '');
@@ -324,6 +446,7 @@ function viewSession() {
   if (session.revealed) {
     answer = `
     <div class="answer">
+      ${upd ? viewUpdate(upd) : ''}
       ${notes.map((f) => `<div class="improved"><b>改善されました</b><br>前回のメモ：${esc(f.memo || f.cats?.join('、'))}<br>改善内容：${esc(f.resolution.summary || '')}</div>`).join('')}
       <div class="conclusion">${md(card.conclusion)}</div>
       ${rc ? `<div class="recall">言えた項目 <b>${rc.got}/${rc.total}</b>${session.checked
@@ -359,6 +482,16 @@ function viewSession() {
     answer = `<div class="rate-bar"><button class="primary reveal" data-act="reveal">答えを見る<kbd>Space</kbd></button>
       <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
   }
+  const think = session.thinking ? `<div class="think"><div style="animation-duration:${Number(settings().thinkSec)}s"></div></div>` : '';
+  if (session.kind === 'listen') {
+    answer = (session.revealed ? answer.slice(0, answer.indexOf('<div class="rate-bar">')) : '')
+      + `<div class="rate-bar">${think}
+        <button class="primary" data-act="listen-pause">${session.paused ? '▶ 再開' : '⏸ 一時停止'}<kbd>Space</kbd></button>
+        <button data-act="listen-next">⏭ 次へ<kbd>→</kbd></button>
+        <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
+  } else if (think) {
+    answer = answer.replace('<div class="rate-bar">', `<div class="rate-bar">${think}`);
+  }
 
   return `${sessionHeader()}
   <main class="card">
@@ -369,6 +502,20 @@ function viewSession() {
     ${card.variants?.length ? `<div class="variants">別の聞かれ方：${card.variants.map(esc).join(' ／ ')}</div>` : ''}
     ${answer}
   </main>`;
+}
+
+/** 前に学習した版からの変更（次に評価するまで表示する） */
+function viewUpdate(u) {
+  const rows = (u.changes || []).map((c) => {
+    if (c.other) return `<li>${esc(c.field)}も変わりました</li>`;
+    if (c.field === '要点') {
+      return `<li>要点${c.removed.map((t) => `<div class="del">− ${md(t)}</div>`).join('')}${c.added.map((t) => `<div class="add">＋ ${md(t)}</div>`).join('')}</li>`;
+    }
+    return `<li>${esc(c.field)}<div class="del">以前：${md(c.before)}</div></li>`;
+  }).join('');
+  return `<div class="updated"><b>内容が更新されました</b>
+    <span class="sub">（前に学習した版 ${u.from} → 今 ${u.to}）</span>
+    ${rows ? `<ul>${rows}</ul>` : '<div class="sub">以前の内容は記録がありません。答えを確認し直してください。</div>'}</div>`;
 }
 
 function viewReverse() {
@@ -397,13 +544,14 @@ function viewDone() {
   }).length;
   return `<header class="top"><h1>おつかれさまでした</h1></header>
   <section class="done">
-    ${session.kind === 'reverse' ? `<p>${session.queue.length} 件を確認しました（${mins}分）。</p>`
+    ${session.kind === 'listen' ? `<p>${session.heard} 問を聞きました（${mins}分）。評価は記録していません。</p>`
+    : session.kind === 'reverse' ? `<p>${session.queue.length} 件を確認しました（${mins}分）。</p>`
     : `<div class="result"><span class="r-ok">OK ${r.ok}</span><span class="r-meh">まぁまぁ ${r.meh}</span><span class="r-ng">NG ${r.ng}</span></div>
       <p>${mins}分</p>`}
     ${moreDue ? `<p>まだ期限が来ている問題が ${moreDue} 問あります。</p><button class="primary" data-act="start" data-kind="today">続ける</button>` : ''}
     ${learning ? `<p class="sub">NG の問題 ${learning} 問は、約10分後にもう一度出ます。</p>` : ''}
     <button data-act="home">ホームへ</button>
-    ${session.last && session.kind !== 'reverse' ? `<div><button class="link" data-act="undo">↩ 最後の評価を取り消す</button>
+    ${session.last && !NO_RECORD.includes(session.kind) ? `<div><button class="link" data-act="undo">↩ 最後の評価を取り消す</button>
       <button class="link" data-act="fb-last">⚑ 最後の問題に不備メモ</button></div>` : ''}
   </section>`;
 }
@@ -471,6 +619,13 @@ function viewSettings() {
     <label>1日の新規の数（空欄で自動：試験の28日前までに出し切る）<input type="number" id="set-new" min="0" value="${s.newPerDay ?? ''}"></label>
     <label>この端末の名前<input type="text" id="set-dev" value="${esc(d.name)}"></label>
     <label class="inline"><input type="checkbox" id="set-criteria" ${s.hideCriteria ? '' : 'checked'}> 答えの画面に評価の目安を表示する</label>
+    ${speech.supported ? `<h2>読み上げ</h2>
+    <label class="inline"><input type="checkbox" id="set-voice" ${s.voice ? 'checked' : ''}> 学習中に読み上げる（質問と答え。学習画面の 🔊 でも切り替え）</label>
+    <label class="inline"><input type="checkbox" id="set-voice-auto" ${s.voiceAuto ? 'checked' : ''}> 考える時間のあと、自動で答えを読む</label>
+    <label class="inline"><input type="checkbox" id="set-voice-points" ${s.voicePoints ? 'checked' : ''}> 要点も読む（列挙の問題は常に読む）</label>
+    <label>考える時間（秒）<input type="number" id="set-think" min="0" max="60" value="${esc(s.thinkSec)}"></label>
+    <label>読む速さ<select id="set-rate">${[0.8, 0.9, 1, 1.1, 1.2, 1.4].map((r) => `<option value="${r}" ${Number(s.voiceRate) === r ? 'selected' : ''}>${r === 1 ? '標準' : `${r}倍`}</option>`).join('')}</select></label>
+    <div class="row"><button data-act="voice-test">試しに読む</button></div>` : ''}
     <button class="primary" data-act="settings-save">保存</button>
   </section>
   <section class="form">
@@ -503,7 +658,16 @@ document.addEventListener('click', (ev) => {
   const act = el.dataset.act;
   const a = {
     go: () => go(el.dataset.to),
-    home: () => { recompute(); go('home'); },
+    home: () => { stopVoice(); speech.keepAwake(false); recompute(); go('home'); },
+    'voice-toggle': () => {
+      const on = !settings().voice;
+      store.setSettings({ voice: on });
+      if (on) { render(); if (session.revealed) voiceAnswer(); else voiceQuestion(); } else { stopVoice(); render(); }
+    },
+    'voice-test': () => speech.speak('読み上げの確認です。質問を読んだあと、考える時間をおいて答えを読みます。',
+      Number(document.getElementById('set-rate')?.value) || 1),
+    'listen-pause': () => togglePause(),
+    'listen-next': () => { stopVoice(); advance(); },
     start: () => startSession(el.dataset.kind, el.dataset.chapter),
     reveal,
     next: advance,
@@ -535,6 +699,13 @@ document.addEventListener('click', (ev) => {
         examDate: document.getElementById('set-exam').value || DATA.examDate,
         newPerDay: nv === '' ? null : Number(nv),
         hideCriteria: !document.getElementById('set-criteria').checked,
+        ...(speech.supported ? {
+          voice: document.getElementById('set-voice').checked,
+          voiceAuto: document.getElementById('set-voice-auto').checked,
+          voicePoints: document.getElementById('set-voice-points').checked,
+          thinkSec: Math.max(0, Math.min(60, Number(document.getElementById('set-think').value) || 0)),
+          voiceRate: Number(document.getElementById('set-rate').value) || 1,
+        } : {}),
       });
       store.setDeviceName(document.getElementById('set-dev').value || store.device().name);
       recompute();
@@ -609,6 +780,11 @@ document.addEventListener('keydown', (ev) => {
   }
   if (screen !== 'session' || /^(TEXTAREA|INPUT)$/.test(ev.target.tagName)) return;
   const k = ev.key.toLowerCase();
+  if (session.kind === 'listen' && (k === ' ' || k === 'arrowright')) {
+    ev.preventDefault();
+    if (k === ' ') togglePause(); else { stopVoice(); advance(); }
+    return;
+  }
   if (k === ' ') {
     ev.preventDefault();
     if (!session.revealed) reveal();
@@ -620,8 +796,15 @@ document.addEventListener('keydown', (ev) => {
     modal = { id: session.kind === 'reverse' ? current().cardId : current() };
     render();
   } else if (k === 'z' && session.last) undo();
-  else if (k === 'escape') { recompute(); go('home'); }
+  else if (k === 'escape') { stopVoice(); speech.keepAwake(false); recompute(); go('home'); }
 });
+
+function togglePause() {
+  session.paused = !session.paused;
+  if (session.paused) { stopVoice(); render(); return; }
+  render();
+  if (session.revealed) voiceAnswer(); else voiceQuestion();
+}
 
 store.onStatus(() => { if (screen === 'home') render(); });
 

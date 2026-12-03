@@ -10,9 +10,9 @@ export const RATING = { ok: 3, meh: 2, ng: 1 };
 export const LEARN_DELAY = 10 * MIN; // NG のあと、次に出すまでの時間
 export const SLOW_MS = 15e3;          // OK でもこれより遅ければ間隔を短くする
 export const SLOW_FACTOR = 0.8;
-const INTRO_DEADLINE_DAYS = 28;       // 試験日の何日前までに新規を出し切るか
+export const INTRO_DEADLINE_DAYS = 28;       // 試験日の何日前までに新規を出し切るか
 const LATEST_DUE_DAYS = 3;            // 復習日は試験日の何日前までに収めるか
-const SWEEP_DAYS = 7;                 // 試験の何日前から全問を一巡させるか
+export const SWEEP_DAYS = 7;                 // 試験の何日前から全問を一巡させるか
 const HIGH_R_DAYS = 14;               // 試験の何日前から目標保持率を上げるか
 
 // 重要度ごとの目標保持率 [通常, 試験直前]。高いほど間隔が短くなり、よく出る
@@ -117,7 +117,7 @@ export function computeAll(cards, events, resolutions, settings, now) {
       x.lastG = g;
       x.lastMs = e.ms;
       x.firstAt ??= e.at;
-      x.history.push({ at: e.at, rating: e.rating, ms: e.ms, mode: e.mode });
+      x.history.push({ at: e.at, rating: e.rating, ms: e.ms, mode: e.mode, qrev: e.qrev ?? 1 });
     } else if (e.t === 'importance') {
       const x = info.get(e.id);
       if (!x || !IMPORTANCE.includes(e.value)) continue;
