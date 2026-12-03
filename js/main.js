@@ -5,7 +5,7 @@ import {
 } from './scheduler.js';
 
 const $app = document.getElementById('app');
-const FEEDBACK_CATS = ['答えが誤り', '情報が古い', '長すぎる', '分割すべき', '質問があいまい', 'その他'];
+const FEEDBACK_CATS = ['要確認の回答', '答えが誤り', '情報が古い', '長すぎる', '分割すべき', '質問があいまい', 'その他'];
 const RATING_LABEL = { ok: 'OK', meh: 'まぁまぁ', ng: 'NG' };
 const TYPE_LABEL = { qa: '', list: '列挙', basis: '根拠', self: '自分の言葉で' };
 // 評価の目安（問題の種類ごと）。列挙は言えた項目の割合からおすすめを出す
@@ -339,7 +339,9 @@ function viewSession() {
       ${card.basis?.length ? `<details class="basis"><summary>根拠（${card.basis.map((b) => esc(b.ref)).join('、')}）</summary>
           ${card.basis.map((b) => `<div class="basis-item"><div class="ref">${esc(b.ref)}</div><div>${md(b.text)}</div></div>`).join('')}</details>` : ''}
       ${card.notes ? `<details class="notes"><summary>補足</summary><div>${md(card.notes)}</div></details>` : ''}
-      ${card.flags?.length ? `<div class="flags"><b>要確認</b><ul>${card.flags.map((f) => `<li>${md(f)}</li>`).join('')}</ul></div>` : ''}
+      ${card.flags?.length ? `<div class="flags"><b>要確認</b><ul>${card.flags.map((f) => `<li>${md(f)}</li>`).join('')}</ul>
+        ${flagNote(card.id) ? `<div class="flag-note">メモ済み：${esc(flagNote(card.id))}</div>` : ''}
+        <button class="small" data-act="fb-flag">${flagNote(card.id) ? 'メモを追加' : 'わかったことをメモ'}</button></div>` : ''}
       <div class="meta">
         <span>重要度</span>
         <span class="seg">${IMPORTANCE.map((v) => `<button class="${x.importance === v ? 'on' : ''}" data-act="importance" data-value="${v}">${v}</button>`).join('')}</span>
@@ -407,13 +409,23 @@ function viewDone() {
 }
 
 // ---------- 不備メモ ----------
+/** この問題の要確認に書いた、未対応のメモ（最新） */
+function flagNote(id) {
+  const f = sched.feedback.filter((x) => x.id === id && !x.resolution && x.cats?.includes('要確認の回答')).pop();
+  return f?.memo || '';
+}
+
 function viewModal() {
   const card = byId.get(modal.id);
+  const forFlag = modal.flag && card.flags?.length;
   return `<div class="modal-bg"><div class="modal">
-    <h3>問題の不備メモ</h3>
+    <h3>${forFlag ? '要確認へのメモ' : '問題の不備メモ'}</h3>
     <div class="sub">${esc(card.id)}：${esc(card.question)}</div>
-    <div class="cats">${FEEDBACK_CATS.map((c) => `<label><input type="checkbox" name="cat" value="${c}"> ${c}</label>`).join('')}</div>
-    <textarea id="fb-memo" rows="5" placeholder="どう直すとよいか（例：結論を「〜」に変える、要点の③は不要、など）" data-autofocus></textarea>
+    ${forFlag ? `<div class="flags"><ul>${card.flags.map((f) => `<li>${md(f)}</li>`).join('')}</ul></div>` : ''}
+    <div class="cats">${FEEDBACK_CATS.map((c) => `<label><input type="checkbox" name="cat" value="${c}" ${forFlag && c === '要確認の回答' ? 'checked' : ''}> ${c}</label>`).join('')}</div>
+    <textarea id="fb-memo" rows="5" placeholder="${forFlag
+    ? 'わかったこと（例：B777 は 〜。根拠は OM 〜。教官に確認済み、など）'
+    : 'どう直すとよいか（例：結論を「〜」に変える、要点の③は不要、など）'}" data-autofocus></textarea>
     <div class="modal-btns"><button data-act="fb-cancel">キャンセル</button><button class="primary" data-act="fb-save">保存（⌘Enter）</button></div>
   </div></div>`;
 }
@@ -514,6 +526,7 @@ document.addEventListener('click', (ev) => {
     },
     fb: () => { modal = { id: session.kind === 'reverse' ? current().cardId : current() }; render(); },
     'fb-last': () => { modal = { id: session.last.id }; render(); },
+    'fb-flag': () => { modal = { id: current(), flag: true }; render(); },
     'fb-cancel': () => { modal = null; render(); },
     'fb-save': saveFeedback,
     'settings-save': () => {
