@@ -271,7 +271,7 @@ function advance() {
   session.revealMs = null;
   session.checked = null;
   session.thinking = false;
-  if (session.pos >= session.queue.length) { stopVoice(); recompute(); go('done'); store.sync(); return; }
+  if (session.pos >= session.queue.length) { stopVoice(); speech.keepAwake(false); recompute(); go('done'); store.sync(); return; }
   render();
   window.scrollTo(0, 0);
   voiceQuestion();
@@ -300,7 +300,6 @@ function stopVoice() {
 async function voiceQuestion() {
   if (!voiceOn() || session.revealed) return;
   const run = ++voiceRun;
-  speech.stop();
   const s = settings();
   const card = byId.get(current());
   await speech.speak(card.question, s.voiceRate);
@@ -317,7 +316,6 @@ async function voiceQuestion() {
 async function voiceAnswer() {
   if (!voiceOn()) return;
   const run = ++voiceRun;
-  speech.stop();
   const s = settings();
   const card = byId.get(current());
   await speech.speak(card.conclusion, s.voiceRate);
@@ -688,9 +686,9 @@ document.addEventListener('click', (ev) => {
       flash = saveSelfDraft() ? '自分の答えを保存しました' : '変更はありません';
       render();
     },
-    fb: () => { modal = { id: session.kind === 'reverse' ? current().cardId : current() }; render(); },
+    fb: () => { quietForModal(); modal = { id: session.kind === 'reverse' ? current().cardId : current() }; render(); },
     'fb-last': () => { modal = { id: session.last.id }; render(); },
-    'fb-flag': () => { modal = { id: current(), flag: true }; render(); },
+    'fb-flag': () => { quietForModal(); modal = { id: current(), flag: true }; render(); },
     'fb-cancel': () => { modal = null; render(); },
     'fb-save': saveFeedback,
     'settings-save': () => {
@@ -793,11 +791,18 @@ document.addEventListener('keydown', (ev) => {
     rate({ 1: 'ok', 2: 'meh', 3: 'ng' }[k]);
   } else if (k === 'f') {
     ev.preventDefault();
+    quietForModal();
     modal = { id: session.kind === 'reverse' ? current().cardId : current() };
     render();
   } else if (k === 'z' && session.last) undo();
   else if (k === 'escape') { stopVoice(); speech.keepAwake(false); recompute(); go('home'); }
 });
+
+/** 不備メモを書く間は読み上げを止める。聞き流しは一時停止にして、あとで再開できるようにする */
+function quietForModal() {
+  if (session?.kind === 'listen') session.paused = true;
+  stopVoice();
+}
 
 function togglePause() {
   session.paused = !session.paused;
@@ -848,6 +853,9 @@ async function loadData() {
   const r = await fetch('data.enc', { cache: 'no-cache' });
   if (!r.ok) throw new Error(`data.enc ${r.status}`);
   const env = await r.json();
+  if (!('DecompressionStream' in window) || !crypto?.subtle) {
+    throw new Error('この端末のブラウザは古いため、暗号化した問題データを開けません（iOS 16.4 以降が必要）');
+  }
   let data = null;
   const raw = cr.cachedKey(env.kdf);
   if (raw) {
@@ -865,7 +873,8 @@ async function init() {
   try {
     DATA = await loadData();
   } catch (e) {
-    $app.innerHTML = '<div class="warn">問題データを読み込めませんでした。Mac では tools/serve.py で起動しているか、iPhone では通信できるかを確認してください。</div>';
+    $app.innerHTML = `<div class="warn">問題データを読み込めませんでした。${/iOS/.test(e.message) ? esc(e.message)
+      : 'Mac では tools/serve.py で起動しているか、iPhone では通信できるかを確認してください。'}</div>`;
     return;
   }
   byId = new Map(DATA.cards.map((c) => [c.id, c]));
@@ -876,7 +885,10 @@ async function init() {
   if (screen === 'home') render();
   // アプリを閉じる・切り替えるときに未送信分を送る
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'hidden') store.sync();
+    if (document.visibilityState === 'hidden') {
+      if (screen === 'session' && session?.kind === 'listen' && !session.paused) { session.paused = true; stopVoice(); render(); }
+      store.sync();
+    }
     else if (screen === 'home') { await store.sync(); recompute(); render(); }
   });
 }

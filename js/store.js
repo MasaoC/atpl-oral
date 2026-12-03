@@ -24,6 +24,7 @@ let listeners = [];
 let syncTimer = null;
 let status = { ok: null, pending: 0, message: '未同期' };
 let running = null;
+let again = false; // 同期中に新しい記録が増えたら、終わってからもう一度送る
 
 function device() {
   let d = load(K.device, null);
@@ -135,7 +136,7 @@ export const store = {
 
   /** 未送信分を送り、全端末のログを取り込む。同期先がなければ端末内だけで動く */
   async sync() {
-    if (running) return running; // 同時に2回走らせない
+    if (running) { again = true; return running; } // 同時に2回走らせない
     clearTimeout(syncTimer);
     running = (async () => {
       const cfg = this.github();
@@ -157,6 +158,10 @@ export const store = {
       }
       running = null;
       notify();
+      if (again) {
+        again = false;
+        if (status.ok && load(K.outbox, []).length) setTimeout(() => this.sync(), 1000);
+      }
       return status;
     })();
     return running;

@@ -45,7 +45,14 @@ export const engine = {
   cancel() { if (supported) speechSynthesis.cancel(); },
 };
 
-export const speak = (text, rate = 1) => engine.speak(plain(text), rate);
+export async function speak(text, rate = 1) {
+  // iPhone の Safari は、止めた直後に読ませると無視することがあるので、読み上げ中なら止めて少し待つ
+  if (supported && (speechSynthesis.speaking || speechSynthesis.pending)) {
+    engine.cancel();
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return engine.speak(plain(text), rate);
+}
 export const stop = () => engine.cancel();
 
 // 画面が消えると読み上げも止まるので、聞き流しの間は画面を点けておく（対応している端末だけ）
