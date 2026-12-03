@@ -26,6 +26,7 @@ let session = null;
 let modal = null;
 let flash = '';
 let zoom = null; // 拡大表示中の画像
+let ghForm = { repo: '', token: '', msg: '', ok: null }; // GitHub 設定の入力中の値と結果（失敗しても消さない）
 
 // ---------- 共通 ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -471,10 +472,12 @@ function viewSettings() {
     <h2>GitHub で同期</h2>
     <div class="sub">学習ログを private リポジトリの sync/ に保存し、Mac と iPhone で共有します。トークンはこの端末にだけ保存されます。
       ${g ? `<br>現在：${esc(g.repo)}（${esc(store.status().message)}）` : ''}</div>
-    <label>リポジトリ（ユーザー名/リポジトリ名）<input type="text" id="gh-repo" placeholder="ユーザー名/atpl-oral-src" value="${esc(g?.repo || '')}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-    <label>トークン（Fine-grained、Contents の読み書き）<input type="password" id="gh-token" placeholder="${g ? '変更するときだけ入力' : 'github_pat_...'}" autocomplete="off"></label>
+    <div class="gh-state ${g ? 'on' : ''}">${g ? `この端末：${esc(g.repo)} と同期する設定です` : 'この端末：未設定'}</div>
+    <label>リポジトリ（ユーザー名/リポジトリ名）<input type="text" id="gh-repo" placeholder="ユーザー名/atpl-oral-src" value="${esc(ghForm.repo || g?.repo || '')}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+    <label>トークン（Fine-grained、Contents の読み書き）<input type="password" id="gh-token" placeholder="${g ? '変更するときだけ入力' : 'github_pat_...'}" value="${esc(ghForm.token)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
     <div class="row"><button class="primary" data-act="gh-save">保存して同期</button>
       ${g ? '<button data-act="gh-off">この端末の GitHub 同期をやめる</button>' : ''}</div>
+    ${ghForm.msg ? `<div class="gh-msg ${ghForm.ok ? 'ok' : 'bad'}">${esc(ghForm.msg)}</div>` : ''}
   </section>
   ${DATA.encrypted ? `<section class="form"><h2>合言葉</h2>
     <div class="sub">この端末は合言葉を記憶しています。端末を手放すときなどは忘れさせてください。</div>
@@ -527,25 +530,37 @@ document.addEventListener('click', (ev) => {
     },
     sync: async () => { await store.sync(); recompute(); flash = store.status().message; render(); },
     'gh-save': async () => {
-      const repo = document.getElementById('gh-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
-      const token = document.getElementById('gh-token').value.trim() || store.github()?.token;
-      if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { flash = 'リポジトリ名とトークンを入力してください'; render(); return; }
+      const repo = document.getElementById('gh-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
+      const typed = document.getElementById('gh-token').value.trim();
+      const token = typed || store.github()?.token;
+      ghForm = { repo, token: typed, msg: '確認中…', ok: null };
+      render();
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) {
+        ghForm.msg = 'リポジトリ名（例：ユーザー名/atpl-oral-src）とトークンを入力してください';
+        ghForm.ok = false;
+        render();
+        return;
+      }
       const cfg = { repo, token, branch: 'main' };
       try {
         await store.checkGithub(cfg);
       } catch (e) {
-        flash = e.status === 'public' || e.status === 'perm' ? e.message
-          : e.status === 401 ? 'トークンが無効です' : e.status === 404 ? 'リポジトリが見つかりません（名前とトークンの対象を確認）' : '接続できません';
+        ghForm.msg = e.status === 'public' || e.status === 'perm' ? e.message
+          : e.status === 401 ? 'トークンが無効です（コピーし直すか、期限・削除を確認）'
+            : e.status === 403 ? 'トークンの権限が足りません（Contents: Read and write）'
+              : e.status === 404 ? 'リポジトリが見つかりません（名前と、トークンの対象リポジトリを確認）'
+                : `接続できません（${e.message}）`;
+        ghForm.ok = false;
         render();
         return;
       }
       store.setGithub(cfg);
-      await store.sync();
+      const st = await store.sync();
       recompute();
-      flash = store.status().message;
+      ghForm = { repo: '', token: '', msg: st.ok ? `保存しました。${st.message}` : `保存しましたが、同期に失敗：${st.message}`, ok: !!st.ok };
       render();
     },
-    'gh-off': () => { store.setGithub(null); flash = 'この端末の GitHub 同期をやめました'; render(); },
+    'gh-off': () => { store.setGithub(null); ghForm = { repo: '', token: '', msg: 'この端末の GitHub 同期をやめました', ok: null }; render(); },
     'forget-key': () => {
       if (!confirm('合言葉を忘れさせます。次に開くとき、もう一度入力が必要です。')) return;
       cr.forgetKey();

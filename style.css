@@ -119,6 +119,10 @@ textarea, input[type=text], input[type=number], input[type=date] { font: inherit
 .form .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .lock { max-width: 420px; margin: 24px auto; }
 input[type=password] { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.gh-state { font-size: 14px; font-weight: 600; color: var(--sub); }
+.gh-state.on { color: var(--ok); }
+.gh-msg { font-size: 14px; padding: 8px 12px; border-radius: 8px; background: var(--flag-bg); border: 1px solid var(--flag-line); }
+.gh-msg.ok { background: #e2f4e8; color: #1b4d2e; border-color: #b6dfc3; }
 .form label.inline { display: flex; align-items: center; gap: 8px; }
 .r-ok { color: var(--ok); } .r-meh { color: var(--meh); } .r-ng { color: var(--ng); }
 .rate-bar .r-ok { border-color: var(--ok); } .rate-bar .r-meh { border-color: var(--meh); } .rate-bar .r-ng { border-color: var(--ng); }
