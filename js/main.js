@@ -424,8 +424,8 @@ function sessionHeader(extra = '') {
   return `<header class="top session-top">
     <button class="link" data-act="home">← ホーム</button>
     <span class="mode">${MODE_LABEL[session.kind]}${session.chapter ? `：${esc(session.chapter)}` : ''} ・ 残り ${left}</span>
-    <span class="hdr-btns">${canUndo ? `<button class="link" data-act="undo" title="Z">↩ 取り消し</button>
-      <button class="link" data-act="fb-last">⚑ 前の問題</button>` : ''}${voiceBtn}${extra}</span></header>`;
+    <span class="hdr-btns">${canUndo ? `<button class="link" data-act="undo" title="Z：前の評価を取り消して、前の問題に戻る">↩ 前に戻る</button>
+      <button class="link" data-act="fb-last" title="前の問題に不備メモを書く">⚑ 前の不備メモ</button>` : ''}${voiceBtn}${extra}</span></header>`;
 }
 
 function viewSession() {
@@ -549,7 +549,7 @@ function viewDone() {
     ${moreDue ? `<p>まだ期限が来ている問題が ${moreDue} 問あります。</p><button class="primary" data-act="start" data-kind="today">続ける</button>` : ''}
     ${learning ? `<p class="sub">NG の問題 ${learning} 問は、約10分後にもう一度出ます。</p>` : ''}
     <button data-act="home">ホームへ</button>
-    ${session.last && !NO_RECORD.includes(session.kind) ? `<div><button class="link" data-act="undo">↩ 最後の評価を取り消す</button>
+    ${session.last && !NO_RECORD.includes(session.kind) ? `<div><button class="link" data-act="undo">↩ 最後の問題に戻る（評価を取り消す）</button>
       <button class="link" data-act="fb-last">⚑ 最後の問題に不備メモ</button></div>` : ''}
   </section>`;
 }
