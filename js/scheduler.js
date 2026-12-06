@@ -8,7 +8,7 @@ const DAY_START_HOUR = 4; // 学習日の区切り（午前4時）
 
 export const RATING = { ok: 3, meh: 2, ng: 1 };
 export const LEARN_DELAY = 10 * MIN; // NG のあと、次に出すまでの時間
-export const SLOW_MS = 15e3;          // OK でもこれより遅ければ間隔を短くする
+export const SLOW_MS = 30e3;          // OK でもこれより遅ければ間隔を短くする（口述は話し始めるまでに時間がかかるので長め）
 export const SLOW_FACTOR = 0.8;
 export const INTRO_DEADLINE_DAYS = 28;       // 試験日の何日前までに新規を出し切るか
 const LATEST_DUE_DAYS = 3;            // 復習日は試験日の何日前までに収めるか
@@ -94,7 +94,7 @@ export function computeAll(cards, events, resolutions, settings, now) {
 
   const info = new Map(cards.map((c) => [c.id, {
     id: c.id, st: null, due: null, reviews: 0, lapses: 0, lastAt: null, lastRating: null,
-    firstAt: null, history: [], importance: defaultImportance(c), importanceByUser: false,
+    firstAt: null, learnedAt: null, history: [], importance: defaultImportance(c), importanceByUser: false,
     lastG: null, lastMs: null,
   }]));
   const feedback = [];
@@ -118,6 +118,13 @@ export function computeAll(cards, events, resolutions, settings, now) {
       x.lastMs = e.ms;
       x.firstAt ??= e.at;
       x.history.push({ at: e.at, rating: e.rating, ms: e.ms, mode: e.mode, qrev: e.qrev ?? 1 });
+    } else if (e.t === 'learn') {
+      // 初めての問題を「まず覚えた」。記憶の状態はまだ作らず、10分後に確認の問題として出す
+      const x = info.get(e.id);
+      if (!x || x.firstAt != null) continue;
+      x.firstAt = e.at;
+      x.learnedAt = e.at;
+      x.due = e.at + LEARN_DELAY;
     } else if (e.t === 'importance') {
       const x = info.get(e.id);
       if (!x || !IMPORTANCE.includes(e.value)) continue;
@@ -128,7 +135,7 @@ export function computeAll(cards, events, resolutions, settings, now) {
     } else if (e.t === 'reset') {
       const x = info.get(e.id);
       // 未学習に戻し、新規として出し直す
-      if (x) Object.assign(x, { st: null, due: null, lastAt: null, lastRating: null, lastG: null, lastMs: null, firstAt: null });
+      if (x) Object.assign(x, { st: null, due: null, lastAt: null, lastRating: null, lastG: null, lastMs: null, firstAt: null, learnedAt: null });
     } else if (e.t === 'feedback') {
       feedback.push({ ...e, resolution: resolutions?.[e.fid] || null });
     } else if (e.t === 'self') {

@@ -196,3 +196,7 @@ input[type=password] { font: inherit; width: 100%; padding: 8px 10px; border-rad
 .rate-bar .think div { height: 100%; width: 0; background: var(--accent); animation-name: think; animation-timing-function: linear; animation-fill-mode: forwards; }
 @keyframes think { to { width: 100%; } }
 select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+
+/* まず覚える */
+.learn-note { font-size: 13px; color: var(--accent); background: var(--panel); border: 1px dashed var(--accent); border-radius: 8px; padding: 6px 10px; margin-bottom: 10px; }
+.rate-bar .learn-btn { max-width: 420px; }

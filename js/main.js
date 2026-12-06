@@ -13,16 +13,17 @@ const RATING_LABEL = { ok: 'OK', meh: 'まぁまぁ', ng: 'NG' };
 const TYPE_LABEL = { qa: '', list: '列挙', basis: '根拠', self: '自分の言葉で' };
 // 評価の目安（問題の種類ごと）。列挙は言えた項目の割合からおすすめを出す
 const CRITERIA = {
-  qa: 'OK＝結論を正しく言えた ／ まぁまぁ＝大筋は合うが抜け・詰まりあり ／ NG＝言えない・誤り',
+  qa: 'OK＝結論が言えた（言い回しは違ってよい） ／ まぁまぁ＝要点が1つ抜けた・詰まった ／ NG＝結論が言えない・誤り',
   list: '言えた項目をタップ：9割以上 OK ／ 6割以上 まぁまぁ ／ 未満 NG',
-  basis: 'OK＝内容と根拠（法令・規程の名前）まで言えた ／ まぁまぁ＝根拠があいまい ／ NG＝内容が言えない',
-  self: 'OK＝解答例の要素を押さえて説明できた ／ まぁまぁ＝一部抜けた ／ NG＝説明できない',
+  basis: 'OK＝内容と根拠の名前が言えた（言い回しは違ってよい） ／ まぁまぁ＝根拠の名前だけ出ない ／ NG＝内容が言えない',
+  self: 'OK＝解答例の要素をおおむね押さえた ／ まぁまぁ＝要素が1つ抜けた ／ NG＝説明できない',
 };
 const suggestRating = (got, total) => (got / total >= 0.9 ? 'ok' : got / total >= 0.6 ? 'meh' : 'ng');
 const MODE_LABEL = {
   today: '今日の学習', extra: '新規の追加', mock: '模擬審査', chapter: '章別', weak: '弱点', reverse: '逆引き', listen: '聞き流し',
 };
 const NO_RECORD = ['reverse', 'listen']; // 評価を記録しないモード
+const LEARN_MODES = ['today', 'extra', 'chapter']; // 初めての問題を「まず覚える」から始めるモード
 
 let DATA = null;
 let byId = new Map();
@@ -38,7 +39,7 @@ let ghForm = { repo: '', token: '', msg: '', ok: null }; // GitHub 設定の入�
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
 const settings = () => ({
-  examDate: DATA.examDate, newPerDay: null, voice: false, voiceAuto: false, thinkSec: 8, voiceRate: 1, voicePoints: true,
+  examDate: DATA.examDate, newPerDay: null, learnFirst: true, voice: false, voiceAuto: false, thinkSec: 8, voiceRate: 1, voicePoints: true,
   ...store.settings(),
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -250,8 +251,9 @@ function startSession(kind, chapter) {
   session = {
     kind, chapter, queue, pos: 0, revealed: false, shownAt: t, revealMs: null,
     results: { ok: 0, meh: 0, ng: 0 }, last: null, skip: new Set(), startedAt: t, checked: null,
-    paused: false, thinking: false, heard: 0,
+    paused: false, thinking: false, heard: 0, learning: false,
   };
+  prepareCard();
   go('session');
   if (kind === 'listen') speech.keepAwake(true);
   voiceQuestion();
@@ -271,6 +273,7 @@ function advance() {
   session.revealMs = null;
   session.checked = null;
   session.thinking = false;
+  if (session.pos < session.queue.length) prepareCard();
   if (session.pos >= session.queue.length) { stopVoice(); speech.keepAwake(false); recompute(); go('done'); store.sync(); return; }
   render();
   window.scrollTo(0, 0);
@@ -298,12 +301,14 @@ function stopVoice() {
 }
 
 async function voiceQuestion() {
-  if (!voiceOn() || session.revealed) return;
+  if (!voiceOn() || (session.revealed && !session.learning)) return;
   const run = ++voiceRun;
   const s = settings();
   const card = byId.get(current());
   await speech.speak(card.question, s.voiceRate);
-  if (run !== voiceRun || session.revealed) return;
+  if (run !== voiceRun) return;
+  if (session.learning) { voiceAnswer(); return; }
+  if (session.revealed) return;
   if (session.kind === 'listen' || s.voiceAuto) {
     session.thinking = true;
     render();
@@ -330,7 +335,7 @@ async function voiceAnswer() {
 }
 
 function rate(rating) {
-  if (!session.revealed || NO_RECORD.includes(session.kind)) return;
+  if (!session.revealed || session.learning || NO_RECORD.includes(session.kind)) return;
   stopVoice();
   saveSelfDraft();
   const id = current();
@@ -360,7 +365,7 @@ function undo() {
   const l = session?.last;
   if (!l) return;
   store.add({ t: 'undo', target: l.eid });
-  session.results[l.rating] -= 1;
+  session.results[l.rating] = (session.results[l.rating] || 1) - 1;
   if (l.reinsertAt != null && session.queue[l.reinsertAt] === l.id) session.queue.splice(l.reinsertAt, 1);
   if (session.kind === 'mock') session.skip.delete(l.id);
   session.pos = l.pos;
@@ -369,8 +374,36 @@ function undo() {
   session.checked = null;
   session.last = null;
   recompute();
+  prepareCard();
   go('session');
   voiceQuestion();
+}
+
+/** 初めての問題なら「まず覚える」表示にする（答えを最初から見せる） */
+function prepareCard() {
+  const id = current();
+  session.learning = settings().learnFirst !== false && LEARN_MODES.includes(session.kind)
+    && typeof id === 'string' && sched.info.get(id)?.firstAt == null;
+  if (session.learning) session.revealed = true;
+}
+
+/** 「覚えた」：記録して、数問あとに確認の問題として出し直す */
+function learn() {
+  if (!session.learning) return;
+  stopVoice();
+  const id = current();
+  const card = byId.get(id);
+  saveSelfDraft();
+  const e = store.add({ t: 'learn', id, qrev: card.rev, mode: session.kind });
+  session.results.learn = (session.results.learn || 0) + 1;
+  let reinsertAt = null;
+  if (session.queue.length - session.pos - 1 >= 2) {
+    reinsertAt = Math.min(session.pos + 5, session.queue.length);
+    session.queue.splice(reinsertAt, 0, id);
+  }
+  session.last = { eid: e.eid, id, reinsertAt, pos: session.pos, rating: 'learn' };
+  recompute();
+  advance();
 }
 
 function unseenNotes(id) {
@@ -386,6 +419,7 @@ function badges(card) {
   b.push(`<span class="badge imp imp-${x.importance}">重要度 ${x.importance}</span>`);
   if (pendingUpdate(card, x, DATA.history)) b.push('<span class="badge upd">内容更新</span>');
   if (x.firstAt == null) b.push('<span class="badge new">新規</span>');
+  else if (x.learnedAt != null && !x.history.length) b.push('<span class="badge new">確認</span>');
   else if (x.lastRating) b.push(`<span class="badge last-${x.lastRating}">前回 ${RATING_LABEL[x.lastRating]}</span>`);
   if (card.flags?.length) b.push('<span class="badge flag">要確認</span>');
   return b.join('');
@@ -393,7 +427,7 @@ function badges(card) {
 
 /** 列挙問題の「言えた数」。部分点の対象でなければ null */
 function recallCount(card) {
-  if (card.type !== 'list' || !card.points?.length) return null;
+  if (session?.learning || card.type !== 'list' || !card.points?.length) return null;
   const top = card.points.map((p, i) => i).filter((i) => card.points[i].level === 0);
   if (top.length < 2) return null;
   const checked = session.checked || new Set();
@@ -466,7 +500,7 @@ function viewSession() {
       <div class="meta">
         <span>重要度</span>
         <span class="seg">${IMPORTANCE.map((v) => `<button class="${x.importance === v ? 'on' : ''}" data-act="importance" data-value="${v}">${v}</button>`).join('')}</span>
-        <span class="sub">${esc(card.id)} ・ 回答まで ${(session.revealMs / 1000).toFixed(1)}秒 ・ ${esc((card.sources || []).join(' / '))}</span>
+        <span class="sub">${esc(card.id)}${session.revealMs != null ? ` ・ 回答まで ${(session.revealMs / 1000).toFixed(1)}秒` : ''} ・ ${esc((card.sources || []).join(' / '))}</span>
       </div>
     </div>
     <div class="rate-bar">
@@ -479,6 +513,14 @@ function viewSession() {
   } else {
     answer = `<div class="rate-bar"><button class="primary reveal" data-act="reveal">答えを見る<kbd>Space</kbd></button>
       <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
+  }
+  if (session.learning) {
+    const bar = '<div class="rate-bar">';
+    const i = answer.indexOf(bar);
+    answer = `<div class="learn-note">初めての問題です。答えを読んで覚えてください。数問あとに確認の問題として出ます。</div>`
+      + answer.slice(0, i) + `${bar}
+        <button class="primary learn-btn" data-act="learn">覚えた<kbd>Space</kbd></button>
+        <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
   }
   const think = session.thinking ? `<div class="think"><div style="animation-duration:${Number(settings().thinkSec)}s"></div></div>` : '';
   if (session.kind === 'listen') {
@@ -538,16 +580,16 @@ function viewDone() {
   const moreDue = ['today', 'extra'].includes(session.kind) ? dueReviews(DATA.cards, sched, now()).length : 0;
   const learning = DATA.cards.filter((c) => {
     const x = sched.info.get(c.id);
-    return x.lastRating === 'ng' && x.due > now() && x.due - now() <= LEARN_DELAY;
+    return (x.lastRating === 'ng' || (x.learnedAt != null && !x.history.length)) && x.due > now() && x.due - now() <= LEARN_DELAY;
   }).length;
   return `<header class="top"><h1>おつかれさまでした</h1></header>
   <section class="done">
     ${session.kind === 'listen' ? `<p>${session.heard} 問を聞きました（${mins}分）。評価は記録していません。</p>`
     : session.kind === 'reverse' ? `<p>${session.queue.length} 件を確認しました（${mins}分）。</p>`
-    : `<div class="result"><span class="r-ok">OK ${r.ok}</span><span class="r-meh">まぁまぁ ${r.meh}</span><span class="r-ng">NG ${r.ng}</span></div>
+    : `<div class="result">${r.learn ? `<span>覚えた ${r.learn}</span>` : ''}<span class="r-ok">OK ${r.ok}</span><span class="r-meh">まぁまぁ ${r.meh}</span><span class="r-ng">NG ${r.ng}</span></div>
       <p>${mins}分</p>`}
     ${moreDue ? `<p>まだ期限が来ている問題が ${moreDue} 問あります。</p><button class="primary" data-act="start" data-kind="today">続ける</button>` : ''}
-    ${learning ? `<p class="sub">NG の問題 ${learning} 問は、約10分後にもう一度出ます。</p>` : ''}
+    ${learning ? `<p class="sub">NG と「覚えた」の問題 ${learning} 問は、約10分後に確認の問題として出ます。</p>` : ''}
     <button data-act="home">ホームへ</button>
     ${session.last && !NO_RECORD.includes(session.kind) ? `<div><button class="link" data-act="undo">↩ 最後の問題に戻る（評価を取り消す）</button>
       <button class="link" data-act="fb-last">⚑ 最後の問題に不備メモ</button></div>` : ''}
@@ -616,6 +658,7 @@ function viewSettings() {
     <label>試験日<input type="date" id="set-exam" value="${esc(s.examDate)}"></label>
     <label>1日の新規の数（空欄で自動：試験の28日前までに出し切る）<input type="number" id="set-new" min="0" value="${s.newPerDay ?? ''}"></label>
     <label>この端末の名前<input type="text" id="set-dev" value="${esc(d.name)}"></label>
+    <label class="inline"><input type="checkbox" id="set-learn" ${s.learnFirst !== false ? 'checked' : ''}> 初めての問題は、まず答えを見て覚えてから出す（模擬審査を除く）</label>
     <label class="inline"><input type="checkbox" id="set-criteria" ${s.hideCriteria ? '' : 'checked'}> 答えの画面に評価の目安を表示する</label>
     ${speech.supported ? `<h2>読み上げ</h2>
     <label class="inline"><input type="checkbox" id="set-voice" ${s.voice ? 'checked' : ''}> 学習中に読み上げる（質問と答え。学習画面の 🔊 でも切り替え）</label>
@@ -671,6 +714,7 @@ document.addEventListener('click', (ev) => {
     next: advance,
     rate: () => rate(el.dataset.r),
     undo,
+    learn,
     check: () => {
       if (!session.checked) session.checked = new Set();
       const i = Number(el.dataset.i);
@@ -697,6 +741,7 @@ document.addEventListener('click', (ev) => {
         examDate: document.getElementById('set-exam').value || DATA.examDate,
         newPerDay: nv === '' ? null : Number(nv),
         hideCriteria: !document.getElementById('set-criteria').checked,
+        learnFirst: document.getElementById('set-learn').checked,
         ...(speech.supported ? {
           voice: document.getElementById('set-voice').checked,
           voiceAuto: document.getElementById('set-voice-auto').checked,
@@ -781,6 +826,11 @@ document.addEventListener('keydown', (ev) => {
   if (session.kind === 'listen' && (k === ' ' || k === 'arrowright')) {
     ev.preventDefault();
     if (k === ' ') togglePause(); else { stopVoice(); advance(); }
+    return;
+  }
+  if (session.learning && (k === ' ' || k === '1' || k === 'enter')) {
+    ev.preventDefault();
+    learn();
     return;
   }
   if (k === ' ') {
