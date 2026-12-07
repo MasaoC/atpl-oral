@@ -782,7 +782,7 @@ document.addEventListener('click', (ev) => {
         return;
       }
       store.setGithub(cfg);
-      const st = await store.sync();
+      const st = await store.syncNow();
       recompute();
       ghForm = { repo: '', token: '', msg: st.ok ? `保存しました。${st.message}` : `保存しましたが、同期に失敗：${st.message}`, ok: !!st.ok };
       render();

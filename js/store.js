@@ -131,6 +131,12 @@ export const store = {
     return e;
   },
 
+  /** 実行中の同期が終わるのを待ってから、今の設定で同期し直す（設定を変えた直後に使う） */
+  async syncNow() {
+    if (running) await running;
+    return this.sync();
+  },
+
   status() { return status; },
   onStatus(f) { listeners.push(f); },
 
@@ -139,6 +145,9 @@ export const store = {
     if (running) { again = true; return running; } // 同時に2回走らせない
     clearTimeout(syncTimer);
     running = (async () => {
+      // 先に一度待つ。待たずに終わると、下の running = null が代入より先に走り、
+      // 古い結果（「同期先が未設定」など）が返り続ける
+      await null;
       const cfg = this.github();
       try {
         if (cfg?.repo && cfg?.token) {
