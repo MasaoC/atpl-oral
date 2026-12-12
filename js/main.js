@@ -21,8 +21,14 @@ const CRITERIA = {
 const suggestRating = (got, total) => (got / total >= 0.9 ? 'ok' : got / total >= 0.6 ? 'meh' : 'ng');
 const MODE_LABEL = {
   today: '今日の学習', extra: '新規の追加', mock: '模擬審査', chapter: '章別', weak: '弱点', reverse: '逆引き', listen: '聞き流し',
+  check: '要確認を確かめる',
 };
-const NO_RECORD = ['reverse', 'listen']; // 評価を記録しないモード
+const NO_RECORD = ['reverse', 'listen', 'check']; // 評価を記録しないモード
+const BROWSE = ['reverse', 'check']; // 答えを見て「次へ」で進むモード（評価しない）
+/** 要確認のうち、B777 との違い（787 の値や Rev.5 の機種例）を確かめるもの */
+const TYPE_CHECK = /787|777|Rev\.?5/;
+const typeCheckCards = () => DATA.cards.filter((c) => c.flags?.some((f) => TYPE_CHECK.test(f)));
+const IMP_RANK = { 高: 0, 中: 1, 低: 2 };
 const LEARN_MODES = ['today', 'extra', 'chapter']; // 初めての問題を「まず覚える」から始めるモード
 
 let DATA = null;
@@ -169,6 +175,7 @@ function viewHome() {
   const highOk = high.filter((c) => (sched.info.get(c.id).R ?? 0) >= 0.9).length;
   const solid = seen.filter((c) => { const x = sched.info.get(c.id); return x.reviews >= 2 && (x.R ?? 0) >= 0.9; }).length;
   const openFb = sched.feedback.filter((f) => !f.resolution).length;
+  const checkLeft = typeCheckCards().filter((c) => !flagNote(c.id)).length;
   const chapters = [...new Set(DATA.cards.map((c) => c.chapter))];
   const st = store.status();
   const todayDone = DATA.cards.filter((c) => sched.info.get(c.id).history.some((h) => dayIndex(h.at) === today)).length;
@@ -212,6 +219,7 @@ function viewHome() {
     <button data-act="start" data-kind="mock">模擬審査（全章を審査の流れで）</button>
     <button data-act="start" data-kind="weak" ${seen.length ? '' : 'disabled'}>弱点 20問</button>
     <button data-act="start" data-kind="reverse">逆引き（根拠 → 内容）</button>
+    ${checkLeft ? `<button data-act="start" data-kind="check">要確認を確かめる（B777 との違い・残り ${checkLeft}問）</button>` : ''}
     ${speech.supported ? '<button data-act="start" data-kind="listen">聞き流し（音声・全章）</button>' : ''}
   </section>
   <section><h2>章ごとの定着</h2><div class="chapters">${chapterRows}</div>
@@ -242,6 +250,11 @@ function startSession(kind, chapter) {
     const score = (c) => { const x = sched.info.get(c.id); return x.lapses * 2 + (1 - (x.R ?? 1)) * 5 + (x.lastRating === 'ng' ? 3 : 0); };
     queue = DATA.cards.filter((c) => sched.info.get(c.id).firstAt != null)
       .sort((a, b) => score(b) - score(a)).slice(0, 20).map((c) => c.id);
+  } else if (kind === 'check') {
+    // メモ済みのものは除き、重要度（本人が変えたもの）の高い順、審査の流れの順
+    const imp = (c) => IMP_RANK[sched.info.get(c.id).importance] ?? 1;
+    queue = typeCheckCards().filter((c) => !flagNote(c.id))
+      .sort((a, b) => imp(a) - imp(b) || a.order - b.order).map((c) => c.id);
   } else if (kind === 'reverse') {
     const items = [];
     for (const c of DATA.cards.filter(inChapter)) (c.basis || []).forEach((b, i) => items.push({ cardId: c.id, i }));
@@ -384,7 +397,7 @@ function prepareCard() {
   const id = current();
   session.learning = settings().learnFirst !== false && LEARN_MODES.includes(session.kind)
     && typeof id === 'string' && sched.info.get(id)?.firstAt == null;
-  if (session.learning) session.revealed = true;
+  if (session.learning || session.kind === 'check') session.revealed = true;
 }
 
 /** 「覚えた」：記録して、数問あとに確認の問題として出し直す */
@@ -453,7 +466,7 @@ function viewPoints(points, checkable = false) {
 function sessionHeader(extra = '') {
   const left = session.queue.length - session.pos;
   const canUndo = session.last && !NO_RECORD.includes(session.kind);
-  const voiceBtn = speech.supported && session.kind !== 'reverse' && session.kind !== 'listen'
+  const voiceBtn = speech.supported && !BROWSE.includes(session.kind) && session.kind !== 'listen'
     ? `<button class="link" data-act="voice-toggle" title="読み上げ">${settings().voice ? '🔊' : '🔇'}</button>` : '';
   return `<header class="top session-top">
     <button class="link" data-act="home">← ホーム</button>
@@ -474,10 +487,15 @@ function viewSession() {
   const rc = recallCount(card);
   const sug = rc && session.checked ? suggestRating(rc.got, rc.total) : null;
   const sugCls = (r) => (sug === r ? ' suggest' : '');
+  const checking = session.kind === 'check';
+  const flagsBox = card.flags?.length ? `<div class="flags"><b>要確認</b><ul>${card.flags.map((f) => `<li>${md(f)}</li>`).join('')}</ul>
+        ${flagNote(card.id) ? `<div class="flag-note">メモ済み：${esc(flagNote(card.id))}</div>` : ''}
+        <button class="small" data-act="fb-flag">${flagNote(card.id) ? 'メモを追加' : 'わかったことをメモ'}</button></div>` : '';
   let answer = '';
   if (session.revealed) {
     answer = `
     <div class="answer">
+      ${checking ? `<div class="learn-note">B777 の資料（AOM・QRH・OM など）で確かめて、わかったことをメモしてください。</div>${flagsBox}` : ''}
       ${upd ? viewUpdate(upd) : ''}
       ${notes.map((f) => `<div class="improved"><b>改善されました</b><br>前回のメモ：${esc(f.memo || f.cats?.join('、'))}<br>改善内容：${esc(f.resolution.summary || '')}</div>`).join('')}
       <div class="conclusion">${md(card.conclusion)}</div>
@@ -494,9 +512,7 @@ function viewSession() {
       ${card.basis?.length ? `<details class="basis"><summary>根拠（${card.basis.map((b) => esc(b.ref)).join('、')}）</summary>
           ${card.basis.map((b) => `<div class="basis-item"><div class="ref">${esc(b.ref)}</div><div>${md(b.text)}</div></div>`).join('')}</details>` : ''}
       ${card.notes ? `<details class="notes"><summary>補足</summary><div>${md(card.notes)}</div></details>` : ''}
-      ${card.flags?.length ? `<div class="flags"><b>要確認</b><ul>${card.flags.map((f) => `<li>${md(f)}</li>`).join('')}</ul>
-        ${flagNote(card.id) ? `<div class="flag-note">メモ済み：${esc(flagNote(card.id))}</div>` : ''}
-        <button class="small" data-act="fb-flag">${flagNote(card.id) ? 'メモを追加' : 'わかったことをメモ'}</button></div>` : ''}
+      ${checking ? '' : flagsBox}
       <div class="meta">
         <span>重要度</span>
         <span class="seg">${IMPORTANCE.map((v) => `<button class="${x.importance === v ? 'on' : ''}" data-act="importance" data-value="${v}">${v}</button>`).join('')}</span>
@@ -513,6 +529,12 @@ function viewSession() {
   } else {
     answer = `<div class="rate-bar"><button class="primary reveal" data-act="reveal">答えを見る<kbd>Space</kbd></button>
       <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
+  }
+  if (checking) {
+    answer = answer.slice(0, answer.indexOf('<div class="rate-bar">')) + `<div class="rate-bar">
+        <button class="primary" data-act="fb-flag">わかったことをメモ</button>
+        <button data-act="next">次へ<kbd>Space</kbd></button>
+        <button class="r-fb" data-act="fb">⚑ 不備<kbd>F</kbd></button></div>`;
   }
   if (session.learning) {
     const bar = '<div class="rate-bar">';
@@ -586,6 +608,8 @@ function viewDone() {
   <section class="done">
     ${session.kind === 'listen' ? `<p>${session.heard} 問を聞きました（${mins}分）。評価は記録していません。</p>`
     : session.kind === 'reverse' ? `<p>${session.queue.length} 件を確認しました（${mins}分）。</p>`
+    : session.kind === 'check' ? `<p>${session.queue.length} 問を見ました（${mins}分）。メモした問題 ${session.queue.filter((id) => flagNote(id)).length} 問。</p>
+      <p class="sub">メモは Claude Code で「未対応の不備メモを処理して」と頼むと、問題に反映されます。</p>`
     : `<div class="result">${r.learn ? `<span>覚えた ${r.learn}</span>` : ''}<span class="r-ok">OK ${r.ok}</span><span class="r-meh">まぁまぁ ${r.meh}</span><span class="r-ng">NG ${r.ng}</span></div>
       <p>${mins}分</p>`}
     ${moreDue ? `<p>まだ期限が来ている問題が ${moreDue} 問あります。</p><button class="primary" data-act="start" data-kind="today">続ける</button>` : ''}
@@ -836,8 +860,8 @@ document.addEventListener('keydown', (ev) => {
   if (k === ' ') {
     ev.preventDefault();
     if (!session.revealed) reveal();
-    else if (session.kind === 'reverse') advance();
-  } else if (session.revealed && session.kind !== 'reverse' && ['1', '2', '3'].includes(k)) {
+    else if (BROWSE.includes(session.kind)) advance();
+  } else if (session.revealed && !BROWSE.includes(session.kind) && ['1', '2', '3'].includes(k)) {
     rate({ 1: 'ok', 2: 'meh', 3: 'ng' }[k]);
   } else if (k === 'f') {
     ev.preventDefault();
